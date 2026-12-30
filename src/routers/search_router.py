@@ -1,4 +1,5 @@
 import abc
+import datetime
 from typing import TypeVar, Generic, Any, Type, Literal, Annotated, TypeAlias, Callable
 
 from fastapi import APIRouter, HTTPException, Query
@@ -17,6 +18,8 @@ from versioning import Version
 from .search_routers.elasticsearch import ElasticsearchSingleton
 
 LIMIT_MAX = 1000
+# The default `index.max_result_window` of Elasticsearch: it rejects requests beyond it.
+MAX_RESULT_WINDOW = 10_000
 
 RESOURCE = TypeVar("RESOURCE", bound=AIoDConcept)
 RESOURCE_READ = TypeVar("RESOURCE_READ", bound=BaseModel)
@@ -121,20 +124,18 @@ class SearchRouter(Generic[RESOURCE], abc.ABC):
                 ),
             ] = None,
             date_modified_after: Annotated[
-                str | None,
+                datetime.date | None,
                 Query(
                     description="Search for resources modified after this date "
                     "(yyyy-mm-dd, inclusive).",
-                    pattern="[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]",
                     examples=["2023-01-01"],
                 ),
             ] = None,
             date_modified_before: Annotated[
-                str | None,
+                datetime.date | None,
                 Query(
                     description="Search for resources modified before this date "
                     "(yyyy-mm-dd, not inclusive).",
-                    pattern="[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]",
                     examples=["2023-01-01"],
                 ),
             ] = None,
@@ -146,7 +147,14 @@ class SearchRouter(Generic[RESOURCE], abc.ABC):
                 ),
             ] = False,
             limit: Annotated[int, Query(ge=1, le=LIMIT_MAX)] = 10,
-            offset: Annotated[int, Query(ge=0)] = 0,
+            offset: Annotated[
+                int,
+                Query(
+                    description="The number of results to skip. The sum of `offset` and `limit` "
+                    f"can be at most {MAX_RESULT_WINDOW}.",
+                    ge=0,
+                ),
+            ] = 0,
             get_all: Annotated[
                 bool,
                 Query(
@@ -155,6 +163,13 @@ class SearchRouter(Generic[RESOURCE], abc.ABC):
                 ),
             ] = False,
         ):
+            if offset + limit > MAX_RESULT_WINDOW:
+                raise HTTPException(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    detail=f"The sum of offset and limit can be at most {MAX_RESULT_WINDOW}. "
+                    "Narrow down the search to reach other results.",
+                )
+
             try:
                 with DbSession() as session:
                     query = select(Platform)
@@ -187,9 +202,9 @@ class SearchRouter(Generic[RESOURCE], abc.ABC):
             if date_modified_after or date_modified_before:
                 date_range = {}
                 if date_modified_after:
-                    date_range["gte"] = date_modified_after
+                    date_range["gte"] = date_modified_after.isoformat()
                 if date_modified_before:
-                    date_range["lt"] = date_modified_before
+                    date_range["lt"] = date_modified_before.isoformat()
                 must_clause.append({"range": {"date_modified": date_range}})
             if must_clause:
                 query["bool"]["must"] = must_clause

@@ -145,6 +145,39 @@ def test_search_bad_offset(client: TestClient, search_router):
     ]
 
 
+@pytest.mark.parametrize("parameter", ["date_modified_after", "date_modified_before"])
+@pytest.mark.parametrize("value", ["2023-13-45", "2023-02-30", "2023-01-01garbage"])
+def test_search_invalid_date(client: TestClient, parameter: str, value: str):
+    mock_elasticsearch(filename_mock="dataset_search.json")
+
+    params = {"search_query": "description", parameter: value}
+    response = client.get("/search/datasets", params=params)
+
+    assert response.status_code == HTTPStatus.UNPROCESSABLE_ENTITY, response.json()
+    ElasticsearchSingleton().client.search.assert_not_called()
+
+
+@pytest.mark.parametrize("offset,limit", [(10_000, 10), (9_991, 10), (9_001, 1_000)])
+def test_search_beyond_result_window(client: TestClient, offset: int, limit: int):
+    mock_elasticsearch(filename_mock="dataset_search.json")
+
+    params = {"search_query": "description", "offset": offset, "limit": limit}
+    response = client.get("/search/datasets", params=params)
+
+    assert response.status_code == HTTPStatus.BAD_REQUEST, response.json()
+    assert "at most 10000" in response.json()["detail"]
+    ElasticsearchSingleton().client.search.assert_not_called()
+
+
+def test_search_end_of_result_window(client: TestClient):
+    mock_elasticsearch(filename_mock="dataset_search.json")
+
+    params = {"search_query": "description", "offset": 9_990, "limit": 10}
+    response = client.get("/search/datasets", params=params)
+
+    assert response.status_code == HTTPStatus.OK, response.json()
+
+
 def mock_elasticsearch(filename_mock: str, identifier: str = ""):
     with open(path_test_resources() / "elasticsearch" / filename_mock, "r") as f:
         mocked_results = json.load(f)
