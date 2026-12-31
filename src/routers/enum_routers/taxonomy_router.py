@@ -1,3 +1,4 @@
+from collections import defaultdict
 from typing import Type
 
 from fastapi import APIRouter
@@ -56,20 +57,30 @@ class TaxonomyRouter(EnumRouter):
         return router
 
     def get_official_terms_func(self):
-        def create_hierarchical_representation(term):
-            children = [create_hierarchical_representation(t) for t in term.children]
-            return TaxonomyHierarchy(term=term.name, definition=term.definition, subterms=children)
-
         def get_official():
             with DbSession() as session:
-                query = select(self.resource_class)
-                resources = session.scalars(query).all()
+                # Fetch all terms at once: following `term.children` runs a query per term.
+                query = select(self.resource_class).order_by(self.resource_class.identifier)
+                terms = session.scalars(query).all()
+
+                children = defaultdict(list)
+                for term in terms:
+                    children[term.parent_id].append(term)
+
+                def create_hierarchical_representation(term):
+                    subterms = [
+                        create_hierarchical_representation(child)
+                        for child in children[term.identifier]
+                    ]
+                    return TaxonomyHierarchy(
+                        term=term.name, definition=term.definition, subterms=subterms
+                    )
+
                 # TODO: With Pydantic V2 this can be 'automatic' by using `serialization_alias`
-                taxonomies = [
+                return [
                     create_hierarchical_representation(term)
-                    for term in resources
-                    if term.official and term.parent is None
+                    for term in children[None]
+                    if term.official
                 ]
-                return taxonomies
 
         return get_official
